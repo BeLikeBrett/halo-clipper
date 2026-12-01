@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.16
+
+- Halo Clipper for Windows has been discontinued. The Windows build now opens
+  a small window with an end-of-life notice and nothing else. Linux is
+  unaffected: the editor continues to work and update as before.
+
 ## 0.10.15
 
 - `.haloedit` files are recognized reliably on Linux: the file type is now
