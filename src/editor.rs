@@ -159,12 +159,15 @@ impl Lanes {
 struct TimelineZoom {
     zoom: f32,
     start: i64,
+    /// Timeline length the zoom was last applied to (0 = not yet).
+    duration: i64,
 }
 impl Default for TimelineZoom {
     fn default() -> Self {
         Self {
             zoom: 1.0,
             start: 0,
+            duration: 0,
         }
     }
 }
@@ -174,6 +177,19 @@ impl TimelineZoom {
 
     fn span(&self, duration: i64) -> i64 {
         (duration as f32 / self.zoom).round().max(1.0) as i64
+    }
+    /// The timeline got longer or shorter (a drop, paste, trim, delete).
+    /// `zoom` is relative to the length, so left alone the same zoom would
+    /// suddenly show more time — a zoomed-in view jumped out mid-edit.
+    /// Keep the visible span and position instead; a fitted (zoom 1) view
+    /// keeps fitting the whole timeline.
+    fn track_length(&mut self, duration: i64) {
+        if self.duration > 0 && self.duration != duration && self.zoom > 1.0 {
+            let span = self.duration as f32 / self.zoom;
+            self.zoom = duration as f32 / span.max(1.0);
+        }
+        self.duration = duration;
+        self.clamp(duration);
     }
     fn clamp(&mut self, duration: i64) {
         let max_zoom = (duration as f32 / Self::MIN_SPAN_MS).max(1.0);
@@ -1445,6 +1461,7 @@ impl ClipperApp {
         let mut monitor_toggle: Option<(Vec<TrackId>, bool)> = None;
         let mut drop = None;
         let mut context_action = None;
+        let has_clipboard = self.clipboard.is_some();
 
         // Shared surface behind ruler + lanes, filled once its extent is known.
         let surface_bg = ui.painter().add(egui::Shape::Noop);
@@ -1464,7 +1481,7 @@ impl ClipperApp {
         // viewing preference, not part of the edit.
         let view_id = ui.id().with("timeline_zoom");
         let mut view: TimelineZoom = ui.data(|d| d.get_temp(view_id)).unwrap_or_default();
-        view.clamp(duration);
+        view.track_length(duration);
         let current = Lanes::window(ruler_rect, view.start, view.span(duration));
         let timeline_area = egui::Rect::from_min_max(
             egui::pos2(current.left, ruler_rect.top()),
@@ -1914,6 +1931,27 @@ impl ClipperApp {
                                 .clicked()
                             {
                                 chosen = Some(ClipAction::CloseGaps);
+                            }
+                            crate::widgets::menu_separator(ui);
+                            if crate::widgets::menu_item(ui, "Copy", Some("Ctrl+C")).clicked() {
+                                chosen = Some(ClipAction::Copy);
+                            }
+                            if crate::widgets::menu_item(ui, "Cut", Some("Ctrl+X")).clicked() {
+                                chosen = Some(ClipAction::Cut);
+                            }
+                            if has_clipboard
+                                && crate::widgets::menu_item(
+                                    ui,
+                                    "Paste at playhead",
+                                    Some("Ctrl+V"),
+                                )
+                                .clicked()
+                            {
+                                chosen = Some(ClipAction::Paste);
+                            }
+                            if crate::widgets::menu_item(ui, "Duplicate", Some("Ctrl+D")).clicked()
+                            {
+                                chosen = Some(ClipAction::Duplicate);
                             }
                             crate::widgets::menu_separator(ui);
                             if crate::widgets::menu_item(ui, "Delete", Some("Del")).clicked() {
@@ -2455,6 +2493,7 @@ impl ClipperApp {
         if let Some(action) = context_action {
             ui.ctx().request_repaint();
             self.apply_clip_action(action);
+            self.flush_os_clipboard(ui.ctx());
             if let Some(p) = &mut self.project {
                 p.prune_tracks();
             }
@@ -2682,9 +2721,27 @@ mod interaction_tests {
         let mut view = TimelineZoom {
             zoom: 6.0,
             start: 0,
+            duration: 0,
         };
         view.follow(15_000, duration);
         assert!(view.start <= 15_000 && 15_000 <= view.start + view.span(duration));
+    }
+    #[test]
+    fn a_longer_timeline_keeps_a_zoomed_view_where_it_was() {
+        let mut view = TimelineZoom::default();
+        view.track_length(60_000);
+        view.zoom_at(6.0, 30_000, 0.5, 60_000);
+        let (span, start) = (view.span(60_000), view.start);
+        assert_eq!(span, 10_000);
+        // Dropping a 5 s picture past the end grows the timeline.
+        view.track_length(67_000);
+        assert_eq!(view.span(67_000), span, "same amount of time on screen");
+        assert_eq!(view.start, start, "same position");
+        // A fitted view keeps fitting.
+        let mut fit = TimelineZoom::default();
+        fit.track_length(60_000);
+        fit.track_length(90_000);
+        assert_eq!(fit.span(90_000), 90_000);
     }
     #[test]
     fn ruler_ticks_never_repeat_whole_second_labels() {

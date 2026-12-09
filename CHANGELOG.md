@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.20
+
+- **Copy and paste on the timeline.** Select any clip — video, picture or
+  audio — or a text layer and press **Ctrl+C**, then **Ctrl+V** to paste
+  it at the playhead with every change you made: trims and length, speed,
+  volume, position and zoom, opacity, animations, and its attached audio.
+  If the spot is taken, the paste goes right after what's there, on the
+  same lane, so pressing Ctrl+V again lays copies back to back. Also
+  **Ctrl+X** (cut), **Ctrl+D** (duplicate right after), and Copy / Cut /
+  Paste / Duplicate in the clip's right-click menu. Ctrl+Z undoes a paste.
+  You can paste into another edit too; its media comes along.
+- Dropping media onto a zoomed-in timeline no longer zooms back out and
+  jumps: the view keeps the same span and position as the timeline grows
+  or shrinks.
+- Fixed: an edit made only of pictures couldn't be reopened ("some of the
+  video it uses has moved").
+
 ## 0.10.19
 
 - **Send logs:** Help → Send logs (also in the app menu). Describe what

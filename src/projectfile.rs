@@ -87,7 +87,11 @@ impl ProjectFile {
 
     /// Every source file the edit depends on.
     fn referenced_paths(&self) -> Vec<&Path> {
-        let mut out: Vec<&Path> = vec![self.source.as_path()];
+        // An edit made only of pictures has no main video (empty path).
+        let mut out: Vec<&Path> = [self.source.as_path()]
+            .into_iter()
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
         for t in &self.tracks {
             if let Some(s) = &t.source {
                 out.push(&s.path);
@@ -330,8 +334,10 @@ impl ClipperApp {
             0
         };
         self.project = Some(project);
-        if let Err(e) = self.player.set_file(&preview, seek) {
-            log::warn!("preview load after open edit: {e:#}");
+        if !preview.as_os_str().is_empty() {
+            if let Err(e) = self.player.set_file(&preview, seek) {
+                log::warn!("preview load after open edit: {e:#}");
+            }
         }
         self.histories.clear();
         self.undo_stack.clear();
@@ -446,6 +452,43 @@ mod tests {
         let still = &q.assets[1].source.media;
         assert!(still.still, "picture detection applies to old edits");
         assert_eq!((still.width, still.height), (64, 48));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Pictures never become the main video, so a pictures-only edit has an
+    // empty source path; it must still reopen.
+    #[test]
+    fn a_pictures_only_edit_reopens() {
+        let dir = std::env::temp_dir().join(format!("halo-edit-pics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pic = dir.join("only.png");
+        assert!(crate::platform::command("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=32x32:d=0.04"
+            ])
+            .args(["-frames:v", "1"])
+            .arg(&pic)
+            .status()
+            .unwrap()
+            .success());
+        let mut p = Project::empty();
+        p.mode = EditMode::MultiTrack;
+        let a = p.import_asset(crate::track::LayerSource {
+            media: crate::media::probe_layer(&pic).unwrap(),
+            path: pic,
+        });
+        p.place_asset(a, 0, None, 0).unwrap();
+        assert!(p.source.as_os_str().is_empty());
+        let edit = dir.join("pics.haloedit");
+        save(&edit, &p).unwrap();
+        let q = load(&edit).expect("pictures-only edit must open");
+        assert_eq!(q.clips.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

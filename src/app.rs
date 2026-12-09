@@ -9,6 +9,8 @@
 
 #[path = "canvas.rs"]
 mod canvas;
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "editor.rs"]
 mod editor;
 #[path = "gaps.rs"]
@@ -624,6 +626,7 @@ enum SelectionChange {
 
 // Editing intents queued from the bottom controls UI and applied after
 // the per-frame `&mut self.project` borrow ends (so push_undo() can run).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ClipAction {
     SetIn,
     SetOut,
@@ -640,6 +643,14 @@ enum ClipAction {
     /// Multi-track "G": ripple the selection left against its neighbours,
     /// or close every gap when nothing is selected.
     CloseGaps,
+    /// Ctrl+C: copy the selection with all its edits.
+    Copy,
+    /// Ctrl+X: copy, then delete.
+    Cut,
+    /// Ctrl+V: paste at the playhead.
+    Paste,
+    /// Ctrl+D: copy and paste right after the original.
+    Duplicate,
 }
 
 #[derive(Default)]
@@ -654,6 +665,10 @@ pub struct ClipperApp {
     project: Option<Project>,
     updater: crate::updater::Updater,
     support_open: bool,
+    /// Copied timeline items (Ctrl+C / Ctrl+V).
+    clipboard: Option<clipboard::Clipboard>,
+    /// Text for the OS clipboard after a copy (see `flush_os_clipboard`).
+    os_clipboard_note: Option<String>,
     /// "What happened?" text for the next problem report.
     report_note: String,
     /// A problem report being written on a worker thread.
@@ -803,6 +818,8 @@ impl ClipperApp {
             project: None,
             updater,
             support_open: false,
+            clipboard: None,
+            os_clipboard_note: None,
             report_note: String::new(),
             report_job: None,
             live: live::LivePreview::default(),
@@ -1302,6 +1319,9 @@ impl ClipperApp {
     }
 
     fn apply_clip_action(&mut self, action: ClipAction) {
+        if self.apply_clipboard_action(action) {
+            return;
+        }
         self.push_undo();
         let Some(p) = &mut self.project else { return };
         // A selected text layer takes Split / Delete for itself.
@@ -1420,6 +1440,10 @@ impl ClipperApp {
                 } else {
                     self.undo_stack.pop();
                 }
+            }
+            // Handled up front by apply_clipboard_action.
+            ClipAction::Copy | ClipAction::Cut | ClipAction::Paste | ClipAction::Duplicate => {
+                self.undo_stack.pop();
             }
         }
     }
@@ -1812,6 +1836,13 @@ impl ClipperApp {
             .memory(|m| m.focused())
             .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
         {
+            if ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Copy | egui::Event::Paste(_)))
+            }) {
+                log::info!("shortcut skipped: a text field has focus");
+            }
             return actions;
         }
         let background_editor = self.canvas_ui.background_open;
@@ -1874,6 +1905,29 @@ impl ClipperApp {
                     if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
                         deferred_action = Some(ClipAction::DeleteSelected);
                     }
+                    // Copy / cut / paste / duplicate. egui turns Ctrl+C/X/V
+                    // into Copy/Cut/Paste events (Paste only when the OS
+                    // clipboard holds text), so accept either form.
+                    let command = i.modifiers.command || i.modifiers.ctrl;
+                    let event = |want: fn(&egui::Event) -> bool| i.events.iter().any(want);
+                    if (command && i.key_pressed(egui::Key::C))
+                        || event(|e| matches!(e, egui::Event::Copy))
+                    {
+                        deferred_action = Some(ClipAction::Copy);
+                    }
+                    if (command && i.key_pressed(egui::Key::X))
+                        || event(|e| matches!(e, egui::Event::Cut))
+                    {
+                        deferred_action = Some(ClipAction::Cut);
+                    }
+                    if (command && i.key_pressed(egui::Key::V))
+                        || event(|e| matches!(e, egui::Event::Paste(_)))
+                    {
+                        deferred_action = Some(ClipAction::Paste);
+                    }
+                    if command && i.key_pressed(egui::Key::D) {
+                        deferred_action = Some(ClipAction::Duplicate);
+                    }
                     // D = Detach (only meaningful when a clip is selected
                     // and its link group has more than one member).
                     if i.key_pressed(egui::Key::D)
@@ -1915,6 +1969,7 @@ impl ClipperApp {
         if let Some(action) = deferred_action {
             ctx.request_repaint();
             self.apply_clip_action(action);
+            self.flush_os_clipboard(ctx);
         }
         if add_text {
             ctx.request_repaint();
@@ -5392,6 +5447,93 @@ impl ClipperApp {
         self.layout_watch = LayoutWatch::default();
         if let Err(e) = Settings::save_layout(self.settings.layout) {
             log::warn!("saving panel layout failed: {e:#}");
+        }
+    }
+}
+
+impl ClipperApp {
+    /// Copy / Cut / Paste / Duplicate. Returns false for other actions.
+    fn apply_clipboard_action(&mut self, action: ClipAction) -> bool {
+        if matches!(
+            action,
+            ClipAction::Copy | ClipAction::Cut | ClipAction::Paste | ClipAction::Duplicate
+        ) {
+            log::info!("timeline {action:?}");
+        }
+        let count = |board: &clipboard::Clipboard| board.describe();
+        match action {
+            ClipAction::Copy | ClipAction::Cut | ClipAction::Duplicate => {
+                let Some(board) = self.project.as_ref().and_then(|p| p.copy_selection()) else {
+                    self.status = "Select a clip or text to copy.".into();
+                    return true;
+                };
+                match action {
+                    ClipAction::Copy => {
+                        self.status =
+                            format!("Copied {}. Ctrl+V pastes at the playhead.", count(&board));
+                        self.os_clipboard_note = Some(format!("Halo Clipper: {}", count(&board)));
+                        self.clipboard = Some(board);
+                    }
+                    ClipAction::Cut => {
+                        self.status =
+                            format!("Cut {}. Ctrl+V pastes at the playhead.", count(&board));
+                        self.os_clipboard_note = Some(format!("Halo Clipper: {}", count(&board)));
+                        self.clipboard = Some(board);
+                        self.apply_clip_action(ClipAction::DeleteSelected);
+                        if let Some(p) = &mut self.project {
+                            p.prune_tracks();
+                        }
+                    }
+                    _ => {
+                        // Paste at the copy's own start: the collision rule
+                        // puts it straight after the original.
+                        let at = board.first_ms();
+                        self.paste_board(&board, at);
+                    }
+                }
+                true
+            }
+            ClipAction::Paste => {
+                let Some(board) = self.clipboard.clone() else {
+                    self.status = "Nothing copied yet — select a clip and press Ctrl+C.".into();
+                    return true;
+                };
+                let at = self.project.as_ref().map_or(0, |p| p.playhead_ms);
+                self.paste_board(&board, at);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// egui only reports Ctrl+V when the OS clipboard holds text (and
+    /// Ctrl+C/X only as Copy/Cut events), so a timeline copy also puts a
+    /// short note on the OS clipboard. Without it Ctrl+V after Ctrl+C
+    /// never reached the app whenever the clipboard was empty or held a
+    /// picture or files.
+    fn flush_os_clipboard(&mut self, ctx: &egui::Context) {
+        if let Some(note) = self.os_clipboard_note.take() {
+            ctx.copy_text(note);
+        }
+    }
+
+    fn paste_board(&mut self, board: &clipboard::Clipboard, at: i64) {
+        self.push_undo();
+        let Some(p) = &mut self.project else { return };
+        if p.mode != EditMode::MultiTrack {
+            self.undo_stack.pop();
+            self.status = "Paste works on the Advanced timeline.".into();
+            return;
+        }
+        match p.paste(board, at) {
+            Some(_) => {
+                self.live.pause();
+                self.status = format!("Pasted {}.", board.describe());
+            }
+            None => {
+                self.undo_stack.pop();
+                self.status = "Couldn't paste: the copied media isn't available.".into();
+            }
         }
     }
 }
