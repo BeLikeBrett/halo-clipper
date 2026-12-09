@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "halo_clipper"
-version = "0.10.17"
+version = "0.10.18"
 dependencies = [
  "ab_glyph",
  "anyhow",

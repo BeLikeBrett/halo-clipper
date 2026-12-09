@@ -457,7 +457,7 @@ fn placement(
         EditorDrag::Asset(id) => {
             let a = p.assets.iter().find(|a| a.id == *id)?;
             (
-                a.source.media.duration_ms,
+                a.source.media.placed_ms(),
                 0,
                 if a.source.media.width > 0 {
                     TrackKind::Video
@@ -1133,7 +1133,12 @@ impl ClipperApp {
                     child
                         .add(egui::Label::new(title).truncate())
                         .on_hover_text(asset.label());
-                    let metadata = if video {
+                    let metadata = if asset.source.media.still {
+                        format!(
+                            "{} × {}  ·  Picture",
+                            asset.source.media.width, asset.source.media.height
+                        )
+                    } else if video {
                         format!(
                             "{} × {}  ·  {}",
                             asset.source.media.width,
@@ -2585,6 +2590,7 @@ mod interaction_tests {
                 video_codec: "h264".into(),
                 audio_codec: None,
                 audio_stream_count: 1,
+                still: false,
             },
         })
     }

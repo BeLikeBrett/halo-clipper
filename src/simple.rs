@@ -151,6 +151,7 @@ mod tests {
                 video_codec: "h264".into(),
                 audio_codec: None,
                 audio_stream_count: 1,
+                still: false,
             },
         })
     }

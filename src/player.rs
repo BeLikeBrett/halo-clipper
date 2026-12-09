@@ -159,6 +159,9 @@ impl Player {
             init.set_property("input-vo-keyboard", "no")?;
             init.set_property("video-timing-offset", 0i64)?;
             init.set_property("keep-open", "yes")?;
+            // Pictures stay on screen for as long as their clip lasts
+            // (mpv's default shows an image for 1 s, then ends the file).
+            init.set_property("image-display-duration", "inf")?;
             init.set_property("pause", "yes")?;
             init.set_property("volume-max", 1000i64)?;
 

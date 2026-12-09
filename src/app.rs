@@ -223,6 +223,7 @@ impl Project {
                     transform: c.transform,
                     animation: c.animation,
                     depth,
+                    still: info.still,
                 });
             }
         }
@@ -5171,6 +5172,7 @@ mod text_layer_tests {
                 video_codec: "h264".into(),
                 audio_codec: None,
                 audio_stream_count: 0,
+                still: false,
             },
             playhead_ms: 0,
             in_ms: None,

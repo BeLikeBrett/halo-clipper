@@ -309,6 +309,7 @@ mod tests {
                 video_codec: "h264".into(),
                 audio_codec: Some("aac".into()),
                 audio_stream_count: audio,
+                still: false,
             },
         });
         p.place_asset(id, 0, None, 0).unwrap()

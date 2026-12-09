@@ -33,6 +33,7 @@ impl Project {
             video_codec: String::new(),
             audio_codec: None,
             audio_stream_count: 0,
+            still: false,
         }
     }
     pub(super) fn clip_source(&self, c: &Clip) -> (&std::path::Path, &MediaInfo) {
@@ -84,7 +85,7 @@ impl Project {
             return a.id;
         }
         let id = self.id_gen.next_track();
-        if self.source.as_os_str().is_empty() {
+        if self.source.as_os_str().is_empty() && !source.media.still {
             self.source = source.path.clone();
             self.media = source.media.clone();
         }
@@ -213,7 +214,8 @@ impl Project {
     ) -> Option<ClipId> {
         let asset = self.assets.iter().find(|a| a.id == id)?.clone();
         let start = start.max(0);
-        let end = start + asset.source.media.duration_ms;
+        let length = asset.source.media.placed_ms();
+        let end = start + length;
         let has_video = asset.source.media.width > 0;
         let link = has_video.then(|| self.id_gen.next_link());
         let mut selected = None;
@@ -226,7 +228,7 @@ impl Project {
                 track_id: lane,
                 cut_start_ms: start,
                 src_start_ms: 0,
-                src_end_ms: asset.source.media.duration_ms,
+                src_end_ms: length,
                 link,
                 gain: 1.0,
                 speed: 1.0,
@@ -252,7 +254,7 @@ impl Project {
                 track_id: lane,
                 cut_start_ms: start,
                 src_start_ms: 0,
-                src_end_ms: asset.source.media.duration_ms,
+                src_end_ms: length,
                 link,
                 gain: 1.0,
                 speed: 1.0,
@@ -399,7 +401,7 @@ impl ClipperApp {
                 .project
                 .as_ref()
                 .is_none_or(|p| p.mode == EditMode::SimpleClip && p.simple.focus.is_none());
-            if needs_source && info.width > 0 {
+            if needs_source && info.width > 0 && !info.still {
                 self.open_path(path);
             } else {
                 if self.project.is_none() {
@@ -464,7 +466,7 @@ impl ClipperApp {
                 }
             };
             let Some(p) = &mut self.project else { return };
-            let length = info.duration_ms;
+            let length = info.placed_ms();
             let id = p.import_asset(LayerSource { path, media: info });
             p.place_asset(id, at, lane, index);
             at += length;
@@ -487,9 +489,10 @@ impl ClipperApp {
                 "Video & audio",
                 &[
                     "mp4", "mkv", "mov", "webm", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a",
-                    "aac", "opus",
+                    "aac", "opus", "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif",
                 ],
             )
+            .add_filter("Pictures", media::IMAGE_EXTENSIONS)
             .pick_files()
         else {
             return;
@@ -567,6 +570,7 @@ mod tests {
                 video_codec: "h264".into(),
                 audio_codec: None,
                 audio_stream_count: audio,
+                still: false,
             },
         }
     }

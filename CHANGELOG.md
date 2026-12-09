@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.18
+
+- Pictures work: import or drop PNG, JPEG, WebP, BMP and TIFF files into
+  Media and drag them onto the Advanced timeline. A picture starts as a
+  5-second clip; trim or stretch it to any length, and move, resize, fade
+  and animate it like a video. Exports hold the picture for exactly its
+  clip. (Simple Clip is for cutting videos, so it points pictures to
+  Advanced.)
+
 ## 0.10.17
 
 - **Windows is supported again.** The full editor is back on Windows. If

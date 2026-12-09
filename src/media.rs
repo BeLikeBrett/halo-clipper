@@ -20,6 +20,40 @@ pub struct MediaInfo {
     /// Number of audio streams in the source. Stream specifier `0:a:N`
     /// where N ∈ [0, audio_stream_count).
     pub audio_stream_count: usize,
+    /// A still picture (PNG, JPEG, WebP, BMP, TIFF). It has no length of
+    /// its own: `duration_ms` is [`STILL_SOURCE_MS`] so a clip can be
+    /// stretched freely, and exports loop the single frame.
+    #[serde(default)]
+    pub still: bool,
+}
+
+/// Source length given to still pictures: the most a picture clip can be
+/// stretched to on the timeline.
+pub const STILL_SOURCE_MS: i64 = 3_600_000;
+/// Length a picture gets when first placed on the timeline.
+pub const STILL_DEFAULT_MS: i64 = 5_000;
+
+/// File extensions offered as pictures in the import dialogs.
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
+
+impl MediaInfo {
+    /// Length of a fresh timeline clip for this media.
+    pub fn placed_ms(&self) -> i64 {
+        if self.still {
+            STILL_DEFAULT_MS
+        } else {
+            self.duration_ms
+        }
+    }
+}
+
+/// ffprobe codec names of single-picture formats. Animated GIF/APNG are
+/// left out: ffprobe gives them a real duration and they play as video.
+fn is_still_codec(codec: &str) -> bool {
+    matches!(
+        codec,
+        "png" | "mjpeg" | "jpegls" | "webp" | "bmp" | "tiff" | "jpeg2000" | "qoi"
+    )
 }
 
 #[derive(Deserialize)]
@@ -62,6 +96,11 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
     let info = probe_layer(path)?;
     if info.width == 0 || info.height == 0 {
         anyhow::bail!("no video stream in file");
+    }
+    if info.still {
+        anyhow::bail!(
+            "pictures go on the Advanced timeline — switch to Advanced and import it there"
+        );
     }
     Ok(info)
 }
@@ -125,12 +164,31 @@ pub fn probe_layer(path: &Path) -> Result<MediaInfo> {
         .filter(|s| s.codec_type == "audio")
         .count();
 
-    let duration_secs: f64 = parsed
+    let duration_secs: Option<f64> = parsed
         .format
         .duration
         .as_deref()
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| anyhow!("could not determine duration"))?;
+        .filter(|d: &f64| d.is_finite() && *d > 0.0);
+    // A picture: one video frame, no audio, and either no duration or
+    // ffprobe's nominal one-frame duration (0.04 s for image2).
+    if let Some(v) = video.filter(|v| {
+        audio_stream_count == 0
+            && v.codec_name.as_deref().is_some_and(is_still_codec)
+            && duration_secs.is_none_or(|d| d < 0.5)
+    }) {
+        return Ok(MediaInfo {
+            duration_ms: STILL_SOURCE_MS,
+            width: v.width.unwrap_or(0),
+            height: v.height.unwrap_or(0),
+            fps: 30.0,
+            video_codec: v.codec_name.clone().unwrap_or_default(),
+            audio_codec: None,
+            audio_stream_count: 0,
+            still: true,
+        });
+    }
+    let duration_secs = duration_secs.ok_or_else(|| anyhow!("could not determine duration"))?;
 
     if !duration_secs.is_finite() || duration_secs <= 0.0 {
         anyhow::bail!("media duration must be positive");
@@ -151,6 +209,7 @@ pub fn probe_layer(path: &Path) -> Result<MediaInfo> {
         video_codec: video.and_then(|v| v.codec_name.clone()).unwrap_or_default(),
         audio_codec: audio.and_then(|a| a.codec_name.clone()),
         audio_stream_count,
+        still: false,
     })
 }
 

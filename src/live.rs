@@ -110,6 +110,8 @@ struct Want<'a> {
     /// Video lanes: (depth, width, height).
     video: Option<(usize, u32, u32)>,
     voices: Vec<Voice>,
+    /// A still picture: one frame, never played or seeked.
+    still: bool,
 }
 
 /// A standby video decoder whose first frame is drawn offscreen each
@@ -253,9 +255,14 @@ impl LivePreview {
                 key: t.id,
                 clip: c,
                 path,
-                source_time: c.cut_to_src(at).unwrap_or(c.src_start_ms),
+                source_time: if media.still {
+                    0
+                } else {
+                    c.cut_to_src(at).unwrap_or(c.src_start_ms)
+                },
                 video: Some((depth, media.width, media.height)),
                 voices: Vec::new(),
+                still: media.still,
             });
         }
         wants.extend(Self::audio_groups(p, at).into_iter().map(|g| Want {
@@ -265,6 +272,7 @@ impl LivePreview {
             source_time: g.source_time,
             video: None,
             voices: g.voices,
+            still: false,
         }));
         wants
     }
@@ -435,7 +443,7 @@ impl LivePreview {
                 want.path,
                 want.clip,
                 want.source_time,
-                playing,
+                playing && !want.still,
                 epoch,
             ) {
                 match want.video {

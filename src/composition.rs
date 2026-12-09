@@ -21,6 +21,8 @@ pub struct Segment {
     pub animation: crate::animation::Animation,
     /// Lane index, 0 = top. Video paints from the deepest lane up.
     pub depth: usize,
+    /// A still picture: the input loops its single frame for the clip.
+    pub still: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Composition {
@@ -89,16 +91,29 @@ impl Composition {
             .filter(|s| s.src_end_ms > s.src_start_ms && s.end_ms > s.start_ms)
             .collect();
         for s in &segments {
-            cmd.args([
-                "-threads",
-                "2",
-                "-ss",
-                &format!("{:.6}", s.src_start_ms as f64 / 1000.0),
-                "-t",
-                &format!("{:.6}", (s.src_end_ms - s.src_start_ms) as f64 / 1000.0),
-            ])
-            .arg("-i")
-            .arg(&s.source);
+            let length = format!("{:.6}", (s.src_end_ms - s.src_start_ms) as f64 / 1000.0);
+            if s.still {
+                // One picture repeated at the output rate; the layer
+                // chain's fps/scale/format steps treat it like video.
+                cmd.args([
+                    "-loop",
+                    "1",
+                    "-framerate",
+                    &format!("{fps:.6}"),
+                    "-t",
+                    &length,
+                ]);
+            } else {
+                cmd.args([
+                    "-threads",
+                    "2",
+                    "-ss",
+                    &format!("{:.6}", s.src_start_ms as f64 / 1000.0),
+                    "-t",
+                    &length,
+                ]);
+            }
+            cmd.arg("-i").arg(&s.source);
         }
         for t in texts {
             cmd.args([
@@ -289,6 +304,7 @@ mod tests {
             transform: Transform::default(),
             animation: Default::default(),
             depth: 0,
+            still: false,
         }
     }
     fn render(c: Composition, path: PathBuf) -> PathBuf {
@@ -339,6 +355,80 @@ mod tests {
         let index = (y * width + x) * 3;
         out.stdout[index..index + 3].try_into().unwrap()
     }
+    #[test]
+    fn png_and_jpeg_pictures_export_as_held_frames() {
+        let d = dir();
+        for (name, color) in [("pic.png", "red"), ("pic.jpg", "blue")] {
+            let pic = d.join(name);
+            let out = crate::platform::command("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={color}:s=80x60:d=0.04"))
+                .args(["-frames:v", "1"])
+                .arg(&pic)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let info = crate::media::probe_layer(&pic).unwrap();
+            assert!(info.still, "{name} not detected as a picture");
+            assert_eq!((info.width, info.height), (80, 60));
+            assert_eq!(info.placed_ms(), crate::media::STILL_DEFAULT_MS);
+            assert!(
+                crate::media::probe(&pic).is_err(),
+                "Simple Clip must refuse pictures"
+            );
+            let mut seg = segment(pic.clone(), 500, 2500);
+            seg.still = true;
+            let c = Composition {
+                width: 80,
+                height: 60,
+                fps: 30.0,
+                duration_ms: 3000,
+                background: Default::default(),
+                segments: vec![seg],
+                texts: vec![],
+                text_depth: Default::default(),
+            };
+            let path = render(c, d.join(format!("{name}.mp4")));
+            let dur: f64 = String::from_utf8_lossy(
+                &crate::platform::command("ffprobe")
+                    .args([
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "format=duration",
+                        "-of",
+                        "csv=p=0",
+                    ])
+                    .arg(&path)
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .trim()
+            .parse()
+            .unwrap();
+            assert!((dur - 3.0).abs() < 0.1, "{name}: duration {dur}");
+            let before = pixel(&path, "0.2", 40, 30);
+            assert!(before.iter().all(|v| *v < 30), "{name} before: {before:?}");
+            for t in ["0.7", "1.5", "2.4"] {
+                let px = pixel(&path, t, 40, 30);
+                let ok = if color == "red" {
+                    px[0] > 200 && px[2] < 60
+                } else {
+                    px[2] > 200 && px[0] < 60
+                };
+                assert!(ok, "{name} at {t}: {px:?}");
+            }
+            let after = pixel(&path, "2.8", 40, 30);
+            assert!(after.iter().all(|v| *v < 30), "{name} after: {after:?}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn animated_zoom_changes_framing_and_returns_to_original_size() {
         use crate::animation::{Animation, Effect};
@@ -716,6 +806,7 @@ mod window_placement_tests {
                 gain: 1.0,
                 animation: Default::default(),
                 depth: 0,
+                still: false,
                 transform: Transform {
                     fit: Default::default(),
                     scale: 0.5,
@@ -755,6 +846,7 @@ mod window_placement_tests {
             gain: 1.0,
             animation: Default::default(),
             depth,
+            still: false,
             transform: Default::default(),
         };
         let title = TextItem::new(TextId(7), crate::track::TrackId(9), 0, 1000);
