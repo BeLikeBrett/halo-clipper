@@ -122,7 +122,32 @@ impl Player {
             // Each layer owns a renderer inside egui's GL context. Copy-back
             // decode retains hardware acceleration without importing decoder
             // surfaces across incompatible GPU/GL contexts (including llvmpipe).
-            init.set_property("hwdec", "auto-copy")?;
+            // Windows: D3D11VA copy-back first. It is the most mature
+            // decoder path on every vendor's driver; `auto-copy` can
+            // land on Vulkan video, which is slower to start and less
+            // stable on older AMD/Intel drivers. Anything it can't
+            // decode still falls through to the automatic list.
+            init.set_property(
+                "hwdec",
+                if cfg!(windows) {
+                    "d3d11va-copy,auto-copy"
+                } else {
+                    "auto-copy"
+                },
+            )?;
+            // Every decoder (one per timeline lane, plus a standby per
+            // lane) compiles its own OpenGL shaders. Compiling is slow
+            // on some drivers (AMD's Windows OpenGL in particular) and
+            // happens on the UI thread, so a new lane coming into play
+            // made the editor hitch. A shared on-disk cache turns that
+            // into a load after the first time. Optional: an mpv that
+            // doesn't know the option still works.
+            let shaders = crate::platform::cache_dir().join("shaders");
+            if std::fs::create_dir_all(&shaders).is_ok() {
+                if let Some(dir) = shaders.to_str() {
+                    let _ = init.set_property("gpu-shader-cache-dir", dir);
+                }
+            }
             init.set_property("audio-display", "no")?;
             if audio_only {
                 init.set_property("vid", "no")?;
@@ -429,5 +454,20 @@ impl Drop for Player {
             let _state = unsafe { crate::gl_interop::Guard::new(&gl.0) };
             drop(ctx);
         }
+        // Destroying the mpv core waits for its playback thread to shut
+        // down the audio output and decoders: tens of milliseconds, far
+        // more on Windows (WASAPI, D3D11). Players are dropped on the UI
+        // thread when lanes go away, so hand the last reference to a
+        // reaper thread. It waits for the event thread's clone (released
+        // within its 250 ms poll) so the destroy never lands back here.
+        let mpv = self.mpv.clone();
+        let _ = thread::Builder::new()
+            .name("mpv-reaper".into())
+            .spawn(move || {
+                while Arc::strong_count(&mpv) > 1 {
+                    thread::sleep(std::time::Duration::from_millis(20));
+                }
+                drop(mpv);
+            });
     }
 }

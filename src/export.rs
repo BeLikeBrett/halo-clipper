@@ -1860,6 +1860,60 @@ mod tests {
     }
 
     #[test]
+    fn e2e_ten_bit_source_exports_as_8bit_420() {
+        // HDR / 10-bit game captures (HEVC Main10 from AMD/NVIDIA
+        // recorders) used to pass straight through: libx264 wrote
+        // H.264 High 10, which Discord, browsers and phones can't play,
+        // and h264_amf refused the frames. Every export is 8-bit 4:2:0.
+        let source = test_dir().join("src_10bit.mkv");
+        let status = crate::platform::command("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=640x360:rate=30:duration=3",
+            ])
+            .args([
+                "-pix_fmt",
+                "yuv420p10le",
+                "-c:v",
+                "libx265",
+                "-preset",
+                "ultrafast",
+            ])
+            .args(["-x265-params", "log-level=error"])
+            .arg(&source)
+            .status()
+            .expect("ffmpeg not installed?");
+        assert!(status.success(), "10-bit source generation failed");
+        let dest = test_dir().join("out_from_10bit.mp4");
+        let plan = ExportPlan::Simple {
+            source,
+            destination: dest.clone(),
+            source_codec: "hevc".into(),
+            src_start_ms: 0,
+            src_end_ms: 2_000,
+            encode: EncodeMode::Encode(base_encode(VideoCodec::X264)),
+            audio_muted: true,
+        };
+        let progress = run_to_completion(plan);
+        assert!(
+            matches!(progress.phase, ExportPhase::Done),
+            "{:?}",
+            progress.phase
+        );
+        let out = crate::platform::command("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=pix_fmt,profile", "-of", "csv=p=0"])
+            .arg(&dest)
+            .output()
+            .unwrap();
+        let info = String::from_utf8_lossy(&out.stdout);
+        assert!(info.contains("yuv420p") && !info.contains("10"), "{info}");
+    }
+
+    #[test]
     fn e2e_failed_hardware_encode_falls_back_to_cpu() {
         // h264_nvenc can't run without an NVIDIA GPU + driver, so on
         // machines like that it's a dependable "hardware encoder fails at
@@ -1963,9 +2017,10 @@ mod tests {
         // real. Uses whichever AV1 encoder this machine actually has;
         // skips (passes) when it has none.
         let available = crate::encode::verify_hw_encoders(crate::encode::detect_available_codecs());
-        let Some(codec) =
-            crate::encode::DiscordNitro::best_av1(crate::encode::detect_gpu(), &available)
-        else {
+        let Some(codec) = crate::encode::DiscordNitro::best_av1(
+            crate::encode::detect_gpu_with(&available),
+            &available,
+        ) else {
             eprintln!("skipping: no usable AV1 encoder on this machine");
             return;
         };

@@ -5,6 +5,62 @@ brett-clipper). Newest at top.
 
 ---
 
+## 2026-12-08 — Windows (RX 5600 XT): export problems and periodic freezes
+
+### Symptom
+
+One Windows user (RX 5600 XT) had trouble exporting, and the editor froze
+for a moment now and then. 0.10.16 had also replaced the Windows app with
+an end-of-life screen; 0.10.17 restores it.
+
+### Root cause
+
+- **10-bit sources passed straight through.** Simple / multi-track
+  exports set no output pixel format. A 10-bit capture (HDR game
+  recordings, HEVC Main10 from AMD/NVIDIA recorders) made libx264 write
+  H.264 High 10 (unplayable in Discord, browsers and Movies & TV) and made
+  h264_amf fail: AMF lists p010 as an input but AMD H.264 is 8-bit only.
+- **No GPU detection on Windows.** `detect_gpu` reads `/sys/class/drm`,
+  so every Windows PC reported "No GPU detected" and all exports ran on
+  the CPU (Discord mode could even pick software AV1). `recommend_codec`
+  also only knew VAAPI for AMD, which doesn't exist on Windows.
+- AMF CQP set I/P QP but not B (RDNA H.264/HEVC emit B-frames), and the
+  bitrate mode relied on the driver's automatic rate-control choice.
+- **UI-thread stalls, worse on Windows:** the proxy transcode (libx264,
+  all cores) ran at normal priority after every import; every new
+  live-preview decoder compiled its OpenGL shaders from scratch (slow on
+  AMD's Windows GL driver); destroying an mpv core (WASAPI/D3D11
+  teardown) blocked the UI thread; batch imports ran one ffprobe after
+  another on the UI thread (process launch is slow on Windows).
+
+### Fix
+
+- `VideoCodec::output_pix_fmt`: `-pix_fmt yuv420p` (software, NVENC) or
+  `nv12` (AMF, QSV) on every non-VAAPI encode; the startup encoder probe
+  uses the same format.
+- `detect_gpu_with` / `gpu_from_encoders`: on Windows, the vendor comes
+  from whichever hardware encoder passed its test encode. AMD prefers
+  VAAPI, then AMF, for H.264 and AV1.
+- AMF: `-qp_b` with CQP, explicit `-rc vbr_peak` for bitrate targets.
+- `platform::background_command` (BELOW_NORMAL_PRIORITY_CLASS on Windows)
+  for proxies and thumbnails; `gpu-shader-cache-dir` shared by all mpv
+  instances; the mpv core is destroyed on a reaper thread; D3D11VA
+  copy-back preferred on Windows; `media::probe_layers` probes batches in
+  parallel.
+
+### Verification
+
+- `e2e_ten_bit_source_exports_as_8bit_420`: an HEVC Main10 source exports
+  as H.264 High / yuv420p (before: High 10 / yuv420p10le).
+- Unit tests for vendor inference, AMF/AV1 selection, pixel formats and AMF
+  rate control. 184 tests pass; clippy and fmt are clean; the Windows target
+  type-checks (`cargo check --target x86_64-pc-windows-gnu`).
+- Headless sway smoke test: the app starts, imports and thumbnails media,
+  and creates the shader cache folder.
+- Not verified on real AMD/Windows hardware.
+
+---
+
 ## 2026-11-15 — Half-screen window: video painted under the Edit panel
 
 ### Symptom

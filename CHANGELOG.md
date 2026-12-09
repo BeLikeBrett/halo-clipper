@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.17
+
+- **Windows is supported again.** The full editor is back on Windows. If
+  you're on 0.10.16 (the end-of-life notice), download this release once;
+  in-app updates work again from here.
+- Exports from 10-bit / HDR recordings now play everywhere. They used to
+  come out as H.264 "High 10", which Discord, browsers, phones and the
+  Windows Movies & TV app can't play, and they failed outright on AMD's
+  hardware encoder. Every export is now standard 8-bit 4:2:0.
+- Windows: your graphics card is detected, so NVIDIA (NVENC), AMD (AMF)
+  and Intel (QSV) hardware encoding is recommended and used automatically
+  instead of always encoding on the CPU. If the GPU encoder fails, the
+  export still falls back to the CPU on its own.
+- AMD hardware encoding uses consistent quality across frame types and
+  steady bitrate control, so Discord-size exports land on target.
+- Smoother editing on Windows: preview proxies and thumbnails are built at
+  low priority so they no longer starve the editor; decoders reuse cached
+  shaders and shut down off the UI thread; importing several files at once
+  probes them in parallel instead of freezing the window.
+
 ## 0.10.16
 
 - Halo Clipper for Windows has been discontinued. The Windows build now opens

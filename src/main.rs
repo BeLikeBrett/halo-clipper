@@ -30,87 +30,17 @@ mod video_fbo;
 mod wayland_drop;
 mod widgets;
 
-#[cfg(not(windows))]
 use app::ClipperApp;
 
 fn main() -> eframe::Result<()> {
     platform::init();
     if std::env::args_os().any(|arg| arg == "--self-check") {
-        // On Windows the self-check still has to succeed so the in-app
-        // updater will install this build (it refuses an update whose
-        // --self-check fails). The sunset screen is what runs on a normal
-        // launch; see the Windows branch below.
         if let Err(error) = startup::check_runtime() {
             eprintln!("Halo Clipper startup check failed: {error:#}");
             std::process::exit(1);
         }
         return Ok(());
     }
-    #[cfg(windows)]
-    {
-        return run_windows_sunset();
-    }
-    #[cfg(not(windows))]
-    run_clipper()
-}
-
-/// Halo Clipper for Windows was discontinued in 0.10.16. Any normal launch of
-/// the Windows build opens a small window with that notice and nothing else —
-/// no media stack, no updater, no project loading. Linux is unaffected.
-#[cfg(windows)]
-fn run_windows_sunset() -> eframe::Result<()> {
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([520.0, 220.0])
-        .with_min_inner_size([520.0, 220.0])
-        .with_resizable(false)
-        .with_title("Halo Clipper")
-        .with_app_id("halo-clipper");
-    if let Some(icon) = load_window_icon() {
-        viewport = viewport.with_icon(icon);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Halo Clipper",
-        options,
-        Box::new(|cc| {
-            platform::use_exe_icon(cc);
-            load_caption_fonts(&cc.egui_ctx);
-            Ok(Box::new(WindowsSunset) as Box<dyn eframe::App>)
-        }),
-    )
-}
-
-#[cfg(windows)]
-struct WindowsSunset;
-
-#[cfg(windows)]
-impl eframe::App for WindowsSunset {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(28.0);
-                ui.heading("Halo Clipper for Windows has been discontinued.");
-                ui.add_space(14.0);
-                ui.label(
-                    "This build is no longer maintained and the Windows version \
-                     has reached end of life.",
-                );
-                ui.add_space(6.0);
-                ui.label("You can uninstall it from Settings → Apps.");
-                ui.add_space(22.0);
-                if ui.button("  Close  ").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-        });
-    }
-}
-
-#[cfg(not(windows))]
-fn run_clipper() -> eframe::Result<()> {
     // HaloOS can force MangoHud into every Vulkan client. libmpv probes
     // Vulkan decoders even though our preview renders with OpenGL; the
     // overlay can crash inside vkCreateDevice during that probe. Opt this

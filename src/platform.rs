@@ -11,6 +11,44 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let _ = &mut cmd;
     cmd
 }
+/// [`command`] for work the user isn't waiting on (preview proxies,
+/// thumbnails). On Windows the process runs at below-normal priority:
+/// a proxy transcode keeps every core busy for minutes after an import,
+/// and at normal priority it starves the UI thread and the preview
+/// decoders there, which showed up as the editor freezing now and then.
+/// Linux's scheduler already keeps the desktop responsive, so it runs
+/// as before there.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        cmd
+    }
+    #[cfg(not(windows))]
+    command(program)
+}
+
+/// Per-user cache folder (disposable data: proxies, shader caches).
+pub fn cache_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(p).join("Halo Clipper").join("cache");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join(".cache")
+        })
+        .join("halo-clipper")
+}
+
 pub fn data_dir() -> PathBuf {
     #[cfg(windows)]
     if let Some(p) = std::env::var_os("LOCALAPPDATA") {

@@ -368,17 +368,21 @@ impl ClipperApp {
         let mut already_present = 0;
         let mut errors = Vec::new();
         let mut saved_undo = false;
-        for path in paths {
-            if self
-                .project
-                .as_ref()
-                .is_some_and(|p| p.assets.iter().any(|a| a.source.path == path))
-            {
-                already_present += 1;
-                continue;
-            }
+        // Files already in Media, or repeated in this drop, are skipped
+        // before the (parallel) probe.
+        let mut seen = HashSet::new();
+        let (present, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
+            !seen.insert(path.clone())
+                || self
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.assets.iter().any(|a| a.source.path == *path))
+        });
+        already_present += present.len();
+        let probes = media::probe_layers(&paths);
+        for (path, probe) in paths.into_iter().zip(probes) {
             crate::diagnostics::register_media(&path);
-            let info = match media::probe_layer(&path) {
+            let info = match probe {
                 Ok(info) if path.is_file() => info,
                 Ok(_) => {
                     errors.push("Drop video or audio files, rather than folders.".to_string());
@@ -445,9 +449,10 @@ impl ClipperApp {
         let mut placed = 0;
         let mut at = start;
         self.push_undo();
-        for path in paths {
+        let probes = media::probe_layers(&paths);
+        for (path, probe) in paths.into_iter().zip(probes) {
             crate::diagnostics::register_media(&path);
-            let info = match media::probe_layer(&path) {
+            let info = match probe {
                 Ok(info) if path.is_file() => info,
                 Ok(_) => {
                     errors.push("Drop video or audio files, rather than folders.".to_string());
@@ -489,17 +494,22 @@ impl ClipperApp {
         else {
             return;
         };
-        for path in paths {
-            self.add_layer_path(path);
+        let probes = media::probe_layers(&paths);
+        for (path, probe) in paths.into_iter().zip(probes) {
+            self.add_probed_layer(path, probe);
         }
     }
     pub fn add_layer_path(&mut self, path: PathBuf) {
+        let probe = media::probe_layer(&path);
+        self.add_probed_layer(path, probe);
+    }
+    fn add_probed_layer(&mut self, path: PathBuf, probe: anyhow::Result<media::MediaInfo>) {
         if self.project.is_none() {
             self.project = Some(Project::empty());
         }
         self.set_mode(EditMode::MultiTrack);
         crate::diagnostics::register_media(&path);
-        match media::probe_layer(&path) {
+        match probe {
             Ok(info) => {
                 self.push_undo();
                 self.project

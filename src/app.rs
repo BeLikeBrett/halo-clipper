@@ -783,7 +783,7 @@ impl ClipperApp {
         // encoders the GPU/driver can't run, and the Discord planner
         // picks from this list without asking.
         let available_codecs = encode::verify_hw_encoders(encode::detect_available_codecs());
-        let detected_gpu = encode::detect_gpu();
+        let detected_gpu = encode::detect_gpu_with(&available_codecs);
         let recommended = encode::recommend_codec(detected_gpu, &available_codecs);
         let settings = Settings::load();
         let mut updater = crate::updater::Updater::default();

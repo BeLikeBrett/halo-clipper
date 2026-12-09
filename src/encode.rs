@@ -150,6 +150,29 @@ impl VideoCodec {
         matches!(self, Self::VaapiH264 | Self::VaapiHevc | Self::VaapiAv1)
     }
 
+    /// Pixel format handed to the encoder: 8-bit 4:2:0, the only layout
+    /// every player (Discord, browsers, phones) decodes.
+    ///
+    /// Without it ffmpeg passes the source format straight through, so a
+    /// 10-bit capture (HDR game recordings, AMD/NVIDIA HEVC 10-bit
+    /// clips) came out as H.264 High 10 from libx264 (most players show
+    /// nothing) and made h264_amf fail outright — AMF accepts p010 input
+    /// but H.264 on AMD hardware is 8-bit only. QSV and AMF take NV12
+    /// natively; VAAPI frames are already GPU surfaces in NV12, so no
+    /// flag there.
+    pub fn output_pix_fmt(self) -> Option<&'static str> {
+        match self {
+            Self::VaapiH264 | Self::VaapiHevc | Self::VaapiAv1 => None,
+            Self::QsvH264
+            | Self::QsvHevc
+            | Self::QsvAv1
+            | Self::AmfH264
+            | Self::AmfHevc
+            | Self::AmfAv1 => Some("nv12"),
+            _ => Some("yuv420p"),
+        }
+    }
+
     /// True for every AV1 encoder, hardware or software.
     /// Software (CPU) encoders — always runnable when listed, and the
     /// fallback when a hardware encode fails.
@@ -437,10 +460,21 @@ impl EncodeSettings {
                         q.to_string(),
                         "-qp_p".into(),
                         q.to_string(),
+                        "-qp_b".into(),
+                        q.to_string(),
                     ]);
                 }
             },
             EncodeQuality::Bitrate(kbps) => {
+                // AMF's automatic rate-control choice differs between
+                // driver releases; ask for peak-constrained VBR so
+                // -b:v/-maxrate mean the same thing on every AMD card.
+                if matches!(
+                    self.video_codec,
+                    VideoCodec::AmfH264 | VideoCodec::AmfHevc | VideoCodec::AmfAv1
+                ) {
+                    args.extend(["-rc".into(), "vbr_peak".into()]);
+                }
                 args.push("-b:v".into());
                 args.push(format!("{kbps}k"));
                 // Cap peak bitrate at 1.2× target so the file stays close
@@ -463,6 +497,10 @@ impl EncodeSettings {
         if let Some(fps) = self.fps_limit {
             args.push("-r".into());
             args.push(fps.to_string());
+        }
+        if let Some(pix_fmt) = self.video_codec.output_pix_fmt() {
+            args.push("-pix_fmt".into());
+            args.push(pix_fmt.into());
         }
         args
     }
@@ -663,23 +701,23 @@ impl DiscordNitro {
     /// detected GPU, then any other hardware AV1 encoder, then software
     /// SVT-AV1. `None` when this ffmpeg build has no AV1 encoder at all.
     pub fn best_av1(gpu: Option<GpuVendor>, available: &[VideoCodec]) -> Option<VideoCodec> {
-        let vendor_match = match gpu {
-            Some(GpuVendor::Nvidia) => Some(VideoCodec::NvencAv1),
-            // VAAPI, not AMF: AMF needs the proprietary runtime installed,
+        let vendor_match: &[VideoCodec] = match gpu {
+            Some(GpuVendor::Nvidia) => &[VideoCodec::NvencAv1],
+            // VAAPI first: on Linux AMF needs the proprietary runtime,
             // while VAAPI AV1 encode comes free with Mesa on RDNA 3+.
-            Some(GpuVendor::Amd) => Some(VideoCodec::VaapiAv1),
-            Some(GpuVendor::Intel) => Some(VideoCodec::QsvAv1),
-            _ => None,
+            // Windows has no VAAPI, so AMF is the AMD path there.
+            Some(GpuVendor::Amd) => &[VideoCodec::VaapiAv1, VideoCodec::AmfAv1],
+            Some(GpuVendor::Intel) => &[VideoCodec::QsvAv1],
+            _ => &[],
         };
-        if let Some(v) = vendor_match {
-            if available.contains(&v) {
-                return Some(v);
-            }
+        if let Some(&v) = vendor_match.iter().find(|c| available.contains(c)) {
+            return Some(v);
         }
         [
             VideoCodec::VaapiAv1,
             VideoCodec::NvencAv1,
             VideoCodec::QsvAv1,
+            VideoCodec::AmfAv1,
             VideoCodec::SvtAv1,
         ]
         .into_iter()
@@ -1051,22 +1089,51 @@ pub fn detect_gpu() -> Option<GpuVendor> {
 }
 
 /// Pick the codec we'd recommend given a detected GPU and the encoders
-/// ffmpeg actually has. NVIDIA → NVENC, AMD → VAAPI, Intel → QSV; in
-/// every case requires the matching HW encoder to be in `available`.
-/// Otherwise falls through to libx264 (always shipped).
+/// ffmpeg actually has. NVIDIA → NVENC, AMD → VAAPI (Linux) or AMF
+/// (Windows), Intel → QSV; in every case requires the matching HW
+/// encoder to be in `available`. Otherwise falls through to libx264
+/// (always shipped).
 pub fn recommend_codec(gpu: Option<GpuVendor>, available: &[VideoCodec]) -> VideoCodec {
-    let preferred = match gpu {
-        Some(GpuVendor::Nvidia) => Some(VideoCodec::NvencH264),
-        Some(GpuVendor::Amd) => Some(VideoCodec::VaapiH264),
-        Some(GpuVendor::Intel) => Some(VideoCodec::QsvH264),
-        _ => None,
+    let preferred: &[VideoCodec] = match gpu {
+        Some(GpuVendor::Nvidia) => &[VideoCodec::NvencH264],
+        Some(GpuVendor::Amd) => &[VideoCodec::VaapiH264, VideoCodec::AmfH264],
+        Some(GpuVendor::Intel) => &[VideoCodec::QsvH264],
+        _ => &[],
     };
-    if let Some(p) = preferred {
-        if available.contains(&p) {
-            return p;
-        }
+    preferred
+        .iter()
+        .copied()
+        .find(|c| available.contains(c))
+        .unwrap_or(VideoCodec::X264)
+}
+
+/// GPU vendor for this machine: `/sys/class/drm` on Linux, otherwise
+/// inferred from which vendor's hardware encoder passed its test encode.
+/// Windows has no sysfs, so before this every Windows PC read as "no
+/// GPU" and exported on the CPU even with a working NVENC/AMF/QSV.
+/// `available` must already be verified ([`verify_hw_encoders`]).
+pub fn detect_gpu_with(available: &[VideoCodec]) -> Option<GpuVendor> {
+    detect_gpu().or_else(|| gpu_from_encoders(available))
+}
+
+/// Vendor implied by a verified hardware encoder, preferring NVIDIA →
+/// AMD → Intel like [`detect_gpu`] (a discrete card over the iGPU).
+/// VAAPI says nothing about the vendor, so it is ignored.
+pub fn gpu_from_encoders(available: &[VideoCodec]) -> Option<GpuVendor> {
+    let has = |codecs: &[VideoCodec]| codecs.iter().any(|c| available.contains(c));
+    if has(&[
+        VideoCodec::NvencH264,
+        VideoCodec::NvencHevc,
+        VideoCodec::NvencAv1,
+    ]) {
+        Some(GpuVendor::Nvidia)
+    } else if has(&[VideoCodec::AmfH264, VideoCodec::AmfHevc, VideoCodec::AmfAv1]) {
+        Some(GpuVendor::Amd)
+    } else if has(&[VideoCodec::QsvH264, VideoCodec::QsvHevc, VideoCodec::QsvAv1]) {
+        Some(GpuVendor::Intel)
+    } else {
+        None
     }
-    VideoCodec::X264
 }
 
 /// Render node used for VAAPI encode/decode. Single source of truth so
@@ -1094,6 +1161,11 @@ pub fn encoder_works(codec: VideoCodec) -> bool {
     ]);
     if codec.needs_vaapi_upload() {
         cmd.args(["-vaapi_device", VAAPI_DEVICE, "-vf", "format=nv12,hwupload"]);
+    }
+    // Probe with the pixel format real exports hand the encoder, so a
+    // pass here means the export's input is accepted too.
+    if let Some(pix_fmt) = codec.output_pix_fmt() {
+        cmd.args(["-pix_fmt", pix_fmt]);
     }
     cmd.args(["-c:v", codec.ffmpeg_name(), "-f", "null", "-"]);
     match cmd.output() {
@@ -1903,6 +1975,19 @@ mod tests {
     #[test]
     fn recommend_falls_back_to_x264_when_no_hw_available() {
         assert_eq!(recommend_codec(None, &[]), VideoCodec::X264);
+        // Windows AMD: no VAAPI, AMF is the hardware path.
+        assert_eq!(
+            recommend_codec(Some(GpuVendor::Amd), &[VideoCodec::AmfH264]),
+            VideoCodec::AmfH264
+        );
+        // Linux AMD with both: VAAPI wins (no proprietary runtime needed).
+        assert_eq!(
+            recommend_codec(
+                Some(GpuVendor::Amd),
+                &[VideoCodec::AmfH264, VideoCodec::VaapiH264]
+            ),
+            VideoCodec::VaapiH264
+        );
         assert_eq!(
             recommend_codec(Some(GpuVendor::Nvidia), &[]),
             VideoCodec::X264
@@ -1933,5 +2018,78 @@ mod tests {
             recommend_codec(Some(GpuVendor::Amd), &[VideoCodec::NvencH264]),
             VideoCodec::X264
         );
+    }
+
+    #[test]
+    fn gpu_vendor_is_inferred_from_verified_encoders() {
+        assert_eq!(gpu_from_encoders(&[]), None);
+        assert_eq!(
+            gpu_from_encoders(&[VideoCodec::X264, VideoCodec::SvtAv1]),
+            None
+        );
+        assert_eq!(gpu_from_encoders(&[VideoCodec::VaapiH264]), None);
+        assert_eq!(
+            gpu_from_encoders(&[VideoCodec::AmfH264, VideoCodec::AmfHevc]),
+            Some(GpuVendor::Amd)
+        );
+        assert_eq!(
+            gpu_from_encoders(&[VideoCodec::QsvH264, VideoCodec::NvencH264]),
+            Some(GpuVendor::Nvidia)
+        );
+        assert_eq!(
+            gpu_from_encoders(&[VideoCodec::QsvH264, VideoCodec::AmfH264]),
+            Some(GpuVendor::Amd)
+        );
+        assert_eq!(
+            gpu_from_encoders(&[VideoCodec::QsvH264]),
+            Some(GpuVendor::Intel)
+        );
+    }
+
+    #[test]
+    fn amd_av1_uses_amf_when_vaapi_is_missing() {
+        assert_eq!(
+            DiscordNitro::best_av1(
+                Some(GpuVendor::Amd),
+                &[VideoCodec::AmfAv1, VideoCodec::SvtAv1]
+            ),
+            Some(VideoCodec::AmfAv1)
+        );
+        // RX 5000/6000 on Windows: no hardware AV1 → SVT-AV1.
+        assert_eq!(
+            DiscordNitro::best_av1(
+                Some(GpuVendor::Amd),
+                &[VideoCodec::AmfH264, VideoCodec::SvtAv1]
+            ),
+            Some(VideoCodec::SvtAv1)
+        );
+    }
+
+    #[test]
+    fn every_non_vaapi_encode_is_8bit_420() {
+        let pix = |c: VideoCodec| {
+            let args = settings_for(c).video_args();
+            args.iter()
+                .position(|a| a == "-pix_fmt")
+                .map(|i| args[i + 1].clone())
+        };
+        assert_eq!(pix(VideoCodec::X264).as_deref(), Some("yuv420p"));
+        assert_eq!(pix(VideoCodec::SvtAv1).as_deref(), Some("yuv420p"));
+        assert_eq!(pix(VideoCodec::NvencH264).as_deref(), Some("yuv420p"));
+        assert_eq!(pix(VideoCodec::AmfH264).as_deref(), Some("nv12"));
+        assert_eq!(pix(VideoCodec::QsvHevc).as_deref(), Some("nv12"));
+        assert_eq!(pix(VideoCodec::VaapiH264), None);
+    }
+
+    #[test]
+    fn amf_bitrate_mode_is_explicit_vbr() {
+        let mut s = settings_for(VideoCodec::AmfH264);
+        s.quality = EncodeQuality::Bitrate(8_000);
+        let args = s.video_args();
+        let rc = args.iter().position(|a| a == "-rc").expect("-rc");
+        assert_eq!(args[rc + 1], "vbr_peak");
+        let mut s = settings_for(VideoCodec::X264);
+        s.quality = EncodeQuality::Bitrate(8_000);
+        assert!(!s.video_args().iter().any(|a| a == "-rc"));
     }
 }

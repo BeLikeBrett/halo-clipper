@@ -51,7 +51,7 @@ impl Thumbnails {
     }
 }
 fn extract(path: &std::path::Path) -> anyhow::Result<egui::ColorImage> {
-    let output = crate::platform::command("ffmpeg")
+    let output = crate::platform::background_command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-threads", "2", "-i"])
         .arg(path)
         .args([

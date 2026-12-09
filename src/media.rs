@@ -66,6 +66,31 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
     Ok(info)
 }
 
+/// [`probe_layer`] for several files at once, results in input order.
+/// Each probe is a separate ffprobe process; a process launch costs far
+/// more on Windows (with antivirus scanning) than on Linux, so a batch
+/// import probed one by one froze the window for seconds.
+pub fn probe_layers(paths: &[std::path::PathBuf]) -> Vec<Result<MediaInfo>> {
+    const AT_ONCE: usize = 6;
+    let mut out = Vec::with_capacity(paths.len());
+    for chunk in paths.chunks(AT_ONCE) {
+        std::thread::scope(|scope| {
+            let probes: Vec<_> = chunk
+                .iter()
+                .map(|p| scope.spawn(move || probe_layer(p)))
+                .collect();
+            for probe in probes {
+                out.push(
+                    probe
+                        .join()
+                        .unwrap_or_else(|_| Err(anyhow!("media probe crashed"))),
+                );
+            }
+        });
+    }
+    out
+}
+
 /// Layer imports also accept audio-only media.
 pub fn probe_layer(path: &Path) -> Result<MediaInfo> {
     let output = crate::platform::command("ffprobe")

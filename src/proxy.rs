@@ -279,7 +279,7 @@ fn run_ffmpeg(
         crate::settings::ProxyQuality::AllIntra => "1",
     };
 
-    let mut cmd = crate::platform::command("ffmpeg");
+    let mut cmd = crate::platform::background_command("ffmpeg");
     cmd.arg("-hide_banner")
         .args(["-loglevel", "error", "-y"])
         .args(["-progress", "pipe:1", "-nostats"]);
