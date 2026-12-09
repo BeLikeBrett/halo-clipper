@@ -99,6 +99,51 @@ impl ProjectFile {
         out
     }
 
+    /// Re-read every referenced file's details instead of trusting the
+    /// copy saved in the edit. The saved copy reflects the app version
+    /// (and the file) as they were at save time, so an edit saved before
+    /// an update kept the old behaviour: media detection fixes never
+    /// applied, and a re-recorded file kept its old length. Probes run in
+    /// parallel; a file that can't be probed keeps its saved details.
+    fn refresh_media(&mut self) {
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        for p in self.referenced_paths() {
+            if !p.as_os_str().is_empty() && !paths.iter().any(|q| q == p) {
+                paths.push(p.to_path_buf());
+            }
+        }
+        let fresh: HashMap<std::path::PathBuf, crate::media::MediaInfo> = paths
+            .iter()
+            .cloned()
+            .zip(crate::media::probe_layers(&paths))
+            .filter_map(|(path, probe)| match probe {
+                Ok(info) => Some((path, info)),
+                Err(e) => {
+                    log::warn!("open edit: keeping saved media details: {e:#}");
+                    None
+                }
+            })
+            .collect();
+        if let Some(info) = fresh.get(&self.source) {
+            self.media = info.clone();
+        }
+        for a in &mut self.assets {
+            if let Some(info) = fresh.get(&a.source.path) {
+                a.source.media = info.clone();
+            }
+        }
+        for t in &mut self.tracks {
+            if let Some(source) = &mut t.source {
+                if let Some(info) = fresh.get(&source.path) {
+                    source.media = info.clone();
+                }
+            }
+        }
+        for path in fresh.keys() {
+            crate::diagnostics::register_media(path);
+        }
+    }
+
     /// Fail with a clear, itemized message when any referenced file moved.
     fn ensure_media_present(&self) -> anyhow::Result<()> {
         let mut missing: Vec<String> = Vec::new();
@@ -205,6 +250,8 @@ pub(super) fn load(path: &Path) -> anyhow::Result<Project> {
         file.app_version
     );
     file.ensure_media_present()?;
+    let mut file = file;
+    file.refresh_media();
     Ok(file.into_project())
 }
 
@@ -342,6 +389,64 @@ mod tests {
         let txt = p.id_gen.next_text();
         p.texts.push(crate::text::TextItem::new(txt, tid, 0, 2_000));
         p
+    }
+
+    // An edit saved by an older version carries that version's view of
+    // its media. Opening it must re-read the real files, not reuse it.
+    #[test]
+    fn opening_an_old_edit_refreshes_stale_media_details() {
+        let dir = std::env::temp_dir().join(format!("halo-edit-refresh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("clip.mp4");
+        let pic = dir.join("pic.png");
+        for (out, input) in [
+            (&video, "testsrc2=s=320x240:r=30:d=3"),
+            (&pic, "color=c=red:s=64x48:d=0.04"),
+        ] {
+            let ok = crate::platform::command("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", input, "-frames:v"])
+                .arg(if out == &pic { "1" } else { "90" })
+                .arg(out)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+        let stale = crate::media::MediaInfo {
+            duration_ms: 1,
+            width: 1,
+            height: 1,
+            fps: 1.0,
+            video_codec: "old".into(),
+            audio_codec: None,
+            audio_stream_count: 0,
+            still: false,
+        };
+        let mut p = Project::empty();
+        p.mode = EditMode::MultiTrack;
+        p.import_asset(crate::track::LayerSource {
+            path: video.clone(),
+            media: stale.clone(),
+        });
+        p.import_asset(crate::track::LayerSource {
+            path: pic.clone(),
+            media: stale.clone(),
+        });
+        let edit = dir.join("old.haloedit");
+        save(&edit, &p).unwrap();
+        let q = load(&edit).unwrap();
+        let v = &q.assets[0].source.media;
+        assert_eq!((v.width, v.height), (320, 240));
+        assert!(
+            (2_900..=3_100).contains(&v.duration_ms),
+            "{}",
+            v.duration_ms
+        );
+        assert_eq!(q.media.width, 320, "project source details refreshed too");
+        let still = &q.assets[1].source.media;
+        assert!(still.still, "picture detection applies to old edits");
+        assert_eq!((still.width, still.height), (64, 48));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // A project survives a save → load round-trip unchanged (the thing the

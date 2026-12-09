@@ -246,6 +246,13 @@ impl Player {
     }
 
     pub fn set_file(&self, source: &Path, start_ms: i64) -> Result<()> {
+        let started = Instant::now();
+        let result = self.load_file(source, start_ms);
+        crate::diagnostics::slow("decoder file load", started, 60);
+        result
+    }
+
+    fn load_file(&self, source: &Path, start_ms: i64) -> Result<()> {
         let path = source.to_str().context("non-utf8 path")?;
         {
             let mut i = self.inner.lock().unwrap();
@@ -346,7 +353,14 @@ impl Player {
         let gl = unsafe {
             glow::Context::from_loader_function(|name| loader.get_proc(name).cast_const())
         };
-        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) }.to_ascii_lowercase();
+        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+        crate::diagnostics::set_gl_info(format!(
+            "{} | {} | {}",
+            unsafe { gl.get_parameter_string(glow::VENDOR) },
+            renderer,
+            unsafe { gl.get_parameter_string(glow::VERSION) },
+        ));
+        let renderer = renderer.to_ascii_lowercase();
         let software = [
             "llvmpipe",
             "softpipe",
@@ -375,11 +389,21 @@ impl Player {
     /// Render the current frame into `fbo` at the given pixel size.
     /// Caller must be on the main (UI) thread with a valid GL context bound.
     pub fn render(&self, fbo: i32, width: i32, height: i32, flip: bool) -> Result<()> {
+        let started = Instant::now();
+        let _report = Deferred(move || crate::diagnostics::slow("video frame render", started, 50));
         let slot = self.render.lock().unwrap();
         let rs = slot.as_ref().context("render context not initialized")?;
         let _state = unsafe { crate::gl_interop::Guard::new(&rs.gl.0) };
         rs.ctx.0.render(fbo, width, height, flip)?;
         Ok(())
+    }
+}
+
+/// Runs a closure when dropped (timing that must cover early returns).
+struct Deferred<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Deferred<F> {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 

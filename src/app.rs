@@ -654,6 +654,10 @@ pub struct ClipperApp {
     project: Option<Project>,
     updater: crate::updater::Updater,
     support_open: bool,
+    /// "What happened?" text for the next problem report.
+    report_note: String,
+    /// A problem report being written on a worker thread.
+    report_job: Option<ReportJob>,
     live: live::LivePreview,
     thumbnails: thumbnails::Thumbnails,
     canvas_drag: Option<canvas::CanvasDrag>,
@@ -769,6 +773,9 @@ struct ClipDragSession {
     snapped_to: Option<i64>,
 }
 
+/// A problem report being written: `None` until the worker finishes.
+type ReportJob = Arc<Mutex<Option<Result<PathBuf, String>>>>;
+
 impl ClipperApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> anyhow::Result<Self> {
         theme::apply(&cc.egui_ctx);
@@ -783,6 +790,7 @@ impl ClipperApp {
         // Every hardware encoder gets a real test encode: ffmpeg lists
         // encoders the GPU/driver can't run, and the Discord planner
         // picks from this list without asking.
+        crate::diagnostics::start_watchdog();
         let available_codecs = encode::verify_hw_encoders(encode::detect_available_codecs());
         let detected_gpu = encode::detect_gpu_with(&available_codecs);
         let recommended = encode::recommend_codec(detected_gpu, &available_codecs);
@@ -795,6 +803,8 @@ impl ClipperApp {
             project: None,
             updater,
             support_open: false,
+            report_note: String::new(),
+            report_job: None,
             live: live::LivePreview::default(),
             thumbnails: thumbnails::Thumbnails::default(),
             canvas_drag: None,
@@ -1048,6 +1058,11 @@ impl ClipperApp {
     /// main() when a path arrives on the command line ("Open With" from
     /// a file manager).
     pub fn open_path(&mut self, path: PathBuf) {
+        // Pictures only live on the Advanced timeline.
+        if media::is_picture_path(&path) {
+            self.add_layer_path(path);
+            return;
+        }
         if self
             .project
             .as_ref()
@@ -1911,6 +1926,8 @@ impl ClipperApp {
 
 impl eframe::App for ClipperApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let _frame_timer = crate::diagnostics::FrameGuard::begin();
+        crate::diagnostics::phase("window & input");
         self.fit_window_to_monitor(ctx);
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let (mut hovering, mut dropped) = ctx.input(|i| {
@@ -1972,6 +1989,7 @@ impl eframe::App for ClipperApp {
         }
         self.file_hover = hovering;
         if !dropped.is_empty() {
+            crate::diagnostics::phase("file drop import");
             let spot = self
                 .file_hover_pos
                 .and_then(|pos| self.timeline_drop.as_ref()?.spot(pos));
@@ -1989,6 +2007,7 @@ impl eframe::App for ClipperApp {
         {
             self.timeline_drop = None;
         }
+        crate::diagnostics::phase("updates & proxy");
         self.updater.poll();
         if self.proxy_handle.is_some()
             || matches!(self.updater.state, crate::updater::State::Working(_))
@@ -1996,8 +2015,11 @@ impl eframe::App for ClipperApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.tick_proxy();
+        crate::diagnostics::phase("live preview sync");
         self.tick_live_preview(ctx);
+        crate::diagnostics::phase("audio mix");
         self.sync_audio_mix();
+        crate::diagnostics::phase("layout & widgets");
         self.sync_clip_speed();
 
         // Pull current player state and use it to drive the playhead while
@@ -2070,6 +2092,7 @@ impl eframe::App for ClipperApp {
         }
 
         if self.support_open {
+            crate::diagnostics::phase("help window");
             self.show_support(ctx);
         }
 
@@ -2120,7 +2143,10 @@ impl eframe::App for ClipperApp {
                             crate::widgets::menu_separator(ui);
                             want_settings =
                                 crate::widgets::menu_item(ui, "Settings…", None).clicked();
-                            want_support = crate::widgets::menu_item(
+                            if crate::widgets::menu_item(ui, "Send logs…", None).clicked() {
+                                want_support = true;
+                            }
+                            want_support |= crate::widgets::menu_item(
                                 ui,
                                 if update {
                                     "Install update…"
@@ -4224,6 +4250,7 @@ impl ClipperApp {
     }
 
     fn show_export_modal(&mut self, ctx: &egui::Context) {
+        crate::diagnostics::phase("export dialog");
         let progress = self.export.as_ref().unwrap().progress();
 
         // Dim the background.

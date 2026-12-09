@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.19
+
+- **Send logs:** Help → Send logs (also in the app menu). Describe what
+  happened, click Send logs, and a detailed report lands on your Desktop:
+  your PC (OS, CPU, memory, graphics card and driver, OpenGL), the media
+  tools, the encoders that work, your settings and timeline, every freeze
+  and slow step this session, and the logs. Video names and your user
+  folder are blanked out; nothing is sent anywhere unless you send it.
+- **Freeze detector:** when the editor stalls, the log now records how long
+  and exactly which step it was stuck in (preview, decoder start-up, video
+  rendering, import, export dialog…), so freezes can be tracked down.
+- Opening a saved edit re-reads your media instead of reusing the details
+  saved with it. Edits saved before an update now get that update's fixes
+  (they used to keep behaving like the old version), and a re-recorded
+  file shows its real length.
+- Dragging pictures in works everywhere: from the file manager onto Media
+  or straight onto the timeline, and in Simple Clip it switches you to
+  Advanced, where pictures live. Opening a picture with Halo Clipper does
+  the same.
+
 ## 0.10.18
 
 - Pictures work: import or drop PNG, JPEG, WebP, BMP and TIFF files into

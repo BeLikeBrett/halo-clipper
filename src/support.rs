@@ -27,9 +27,15 @@ impl ClipperApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let status = match &self.updater.state {
-                            crate::updater::State::Available(..) => Some(("Update available", theme::ACCENT)),
-                            crate::updater::State::Staged(_) => Some(("Ready to install", theme::ACCENT)),
-                            crate::updater::State::Current => Some(("Up to date", theme::TEXT_MUTED)),
+                            crate::updater::State::Available(..) => {
+                                Some(("Update available", theme::ACCENT))
+                            }
+                            crate::updater::State::Staged(_) => {
+                                Some(("Ready to install", theme::ACCENT))
+                            }
+                            crate::updater::State::Current => {
+                                Some(("Up to date", theme::TEXT_MUTED))
+                            }
                             _ => None,
                         };
                         if let Some((text, color)) = status {
@@ -146,8 +152,10 @@ impl ClipperApp {
                             }
                             crate::updater::State::Staged(path) => {
                                 ui.label(
-                                    RichText::new("Update downloaded — signature and checksum verified.")
-                                        .color(theme::TEXT_SECONDARY),
+                                    RichText::new(
+                                        "Update downloaded — signature and checksum verified.",
+                                    )
+                                    .color(theme::TEXT_SECONDARY),
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
@@ -161,7 +169,10 @@ impl ClipperApp {
                                 ui.add_space(10.0);
                                 let busy = self.export.is_some();
                                 if ui
-                                    .add_enabled(!busy, egui::Button::new("Install update & restart"))
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Button::new("Install update & restart"),
+                                    )
                                     .clicked()
                                 {
                                     install = Some(path.clone());
@@ -204,50 +215,57 @@ impl ClipperApp {
 
                 // ── Report a problem ──
                 ui.label(
-                    RichText::new("Report a problem")
+                    RichText::new("Send logs")
                         .font(theme::medium(14.5))
                         .color(theme::TEXT_PRIMARY),
                 );
                 ui.add_space(3.0);
                 ui.label(
                     RichText::new(
-                        "Logs stay on this device. Export a report, look it over, then attach it \
-                         to a GitHub issue — sharing is your choice.",
+                        "Freezing, export errors, anything odd? Say what happened, then \
+                         Send logs. A detailed report (your PC, graphics driver, encoders, \
+                         every freeze this session and the logs) is saved to your Desktop. \
+                         Send that file to the developer. Video names and your user folder \
+                         are blanked out, and nothing leaves your PC unless you send it.",
                     )
                     .size(12.0)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.add_space(10.0);
+                ui.add_space(8.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.report_note)
+                        .hint_text(
+                            "What happened? e.g. \"froze for 3 seconds when I pressed play\"",
+                        )
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(8.0);
+                let running = self
+                    .report_job
+                    .as_ref()
+                    .is_some_and(|job| job.lock().unwrap().is_none());
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Export support report…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("halo-clipper-support.txt")
-                            .save_file()
-                        {
-                            let context = if let Some(p) = &self.project {
-                                format!(
-                                    "Tracks: {}\nClips: {}\nSource: {}x{} {:.2}fps\nAudio streams: {}\nGPU: {:?}\nEncoders: {:?}",
-                                    p.tracks.len(),
-                                    p.clips.len(),
-                                    p.media.width,
-                                    p.media.height,
-                                    p.media.fps,
-                                    p.media.audio_stream_count,
-                                    self.detected_gpu,
-                                    self.available_codecs
-                                )
-                            } else {
-                                "No media loaded".into()
-                            };
-                            self.status = match crate::diagnostics::export(&path, &context) {
-                                Ok(()) => "Support report saved. Review it before sharing.".into(),
-                                Err(e) => format!("Could not save report: {e:#}"),
-                            };
-                        }
+                    if ui
+                        .add_enabled(!running, egui::Button::new("Send logs"))
+                        .clicked()
+                    {
+                        self.start_report(ctx);
+                    }
+                    if running {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("Collecting…")
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
                     }
                     ui.hyperlink_to(
                         "Open bug report",
-                        format!("{}/issues/new?template=bug_report.yml", crate::updater::REPO),
+                        format!(
+                            "{}/issues/new?template=bug_report.yml",
+                            crate::updater::REPO
+                        ),
                     );
                     if ui.button("Open log folder").clicked() {
                         let _ = crate::platform::command(if cfg!(windows) {
@@ -259,7 +277,134 @@ impl ClipperApp {
                         .spawn();
                     }
                 });
+                let finished = self
+                    .report_job
+                    .as_ref()
+                    .and_then(|job| job.lock().unwrap().clone());
+                if let Some(result) = finished {
+                    ui.add_space(6.0);
+                    match result {
+                        Ok(path) => {
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            ui.label(
+                                RichText::new(format!(
+                                    "Saved {name} to your {}. Send that file to the developer \
+                                     (Discord, or attach it to a bug report).",
+                                    path.parent()
+                                        .and_then(|p| p.file_name())
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| "home folder".into())
+                                ))
+                                .size(12.0)
+                                .color(theme::ACCENT),
+                            );
+                            if ui.button("Show file").clicked() {
+                                crate::platform::reveal_in_file_manager(&path);
+                            }
+                        }
+                        Err(e) => {
+                            ui.colored_label(
+                                theme::ACCENT_ERR,
+                                format!("Could not save the report: {e}"),
+                            );
+                        }
+                    }
+                }
             });
         self.support_open = open;
+    }
+}
+
+impl ClipperApp {
+    /// Snapshot app state on the UI thread, then write the report (which
+    /// runs system tools) on a worker so the window never stalls.
+    fn start_report(&mut self, ctx: &egui::Context) {
+        let mut context = String::new();
+        let screen = ctx.screen_rect();
+        context.push_str(&format!(
+            "Window: {:.0}x{:.0} points, scale {:.2}\n",
+            screen.width(),
+            screen.height(),
+            ctx.pixels_per_point()
+        ));
+        context.push_str(&format!(
+            "Detected GPU: {:?}\nWorking encoders: {:?}\n",
+            self.detected_gpu,
+            self.available_codecs
+                .iter()
+                .map(|c| c.ffmpeg_name())
+                .collect::<Vec<_>>()
+        ));
+        context.push_str(&format!(
+            "Settings: {}\n",
+            serde_json::to_string(&self.settings).unwrap_or_default()
+        ));
+        context.push_str(&format!(
+            "Export running: {}   Preview proxy running: {}\n",
+            self.export.is_some(),
+            self.proxy_handle.is_some()
+        ));
+        match &self.project {
+            Some(p) => {
+                context.push_str(&format!(
+                    "Mode: {}\nTracks: {}  Clips: {}  Texts: {}  Playhead: {} ms\n\
+                     Canvas: {:?}\nMedia:\n",
+                    if p.mode == EditMode::MultiTrack {
+                        "Advanced"
+                    } else {
+                        "Simple Clip"
+                    },
+                    p.tracks.len(),
+                    p.clips.len(),
+                    p.texts.len(),
+                    p.playhead_ms,
+                    p.canvas,
+                ));
+                for a in &p.assets {
+                    let m = &a.source.media;
+                    let kind = if m.still {
+                        "picture".to_string()
+                    } else {
+                        format!("{} ms", m.duration_ms)
+                    };
+                    context.push_str(&format!(
+                        "  #{} {} {}x{} {:.2} fps, video {}, audio {:?} x{} streams, {}\n",
+                        a.import_number,
+                        a.source
+                            .path
+                            .extension()
+                            .map(|e| e.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        m.width,
+                        m.height,
+                        m.fps,
+                        m.video_codec,
+                        m.audio_codec,
+                        m.audio_stream_count,
+                        kind
+                    ));
+                }
+            }
+            None => context.push_str("No project open\n"),
+        }
+        let note = self.report_note.clone();
+        let job = Arc::new(Mutex::new(None));
+        self.report_job = Some(job.clone());
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let path = crate::diagnostics::report_path();
+            let result = crate::diagnostics::export(&path, &note, &context)
+                .map(|()| path)
+                .map_err(|e| format!("{e:#}"));
+            if let Ok(path) = &result {
+                log::info!("problem report saved");
+                crate::platform::reveal_in_file_manager(path);
+            }
+            *job.lock().unwrap() = Some(result);
+            repaint.request_repaint();
+        });
     }
 }

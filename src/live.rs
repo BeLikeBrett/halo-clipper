@@ -279,6 +279,7 @@ impl LivePreview {
 
     /// Creates a decoder for a lane.
     fn new_slot(clip: ClipId, audio: bool, ctx: &egui::Context) -> Option<Slot> {
+        let started = Instant::now();
         let result = if audio {
             Player::new_audio(ctx.clone())
         } else {
@@ -287,6 +288,15 @@ impl LivePreview {
                 Ok(player)
             })
         };
+        crate::diagnostics::slow(
+            if audio {
+                "audio decoder start"
+            } else {
+                "video decoder start"
+            },
+            started,
+            60,
+        );
         match result {
             Ok(player) => Some(Slot::new(player, clip)),
             Err(e) => {

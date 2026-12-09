@@ -370,6 +370,7 @@ impl ClipperApp {
         let mut already_present = 0;
         let mut errors = Vec::new();
         let mut saved_undo = false;
+        let mut pictures = 0;
         // Files already in Media, or repeated in this drop, are skipped
         // before the (parallel) probe.
         let mut seen = HashSet::new();
@@ -401,6 +402,7 @@ impl ClipperApp {
                 .project
                 .as_ref()
                 .is_none_or(|p| p.mode == EditMode::SimpleClip && p.simple.focus.is_none());
+            pictures += usize::from(info.still);
             if needs_source && info.width > 0 && !info.still {
                 self.open_path(path);
             } else {
@@ -421,6 +423,16 @@ impl ClipperApp {
                     .import_asset(LayerSource { path, media: info });
             }
             imported += 1;
+        }
+        // Pictures are only usable on the Advanced timeline; take the user
+        // there (Simple Clip's own video and marks are kept).
+        if pictures > 0
+            && self
+                .project
+                .as_ref()
+                .is_some_and(|p| p.mode == EditMode::SimpleClip)
+        {
+            self.set_mode(EditMode::MultiTrack);
         }
         self.status = if errors.is_empty() {
             if imported == 0 {

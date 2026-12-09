@@ -1942,7 +1942,7 @@ impl ClipperApp {
                     painter.text(
                         egui::pos2(left + 16.0, rect.top() + lane_h * 0.5),
                         Align2::LEFT_CENTER,
-                        "Drop video or audio here",
+                        "Drop video, audio or pictures here",
                         theme::regular(12.5),
                         theme::TEXT_MUTED,
                     );

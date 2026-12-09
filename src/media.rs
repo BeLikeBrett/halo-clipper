@@ -30,6 +30,13 @@ pub struct MediaInfo {
 /// Source length given to still pictures: the most a picture clip can be
 /// stretched to on the timeline.
 pub const STILL_SOURCE_MS: i64 = 3_600_000;
+/// True when `path` has a picture file extension.
+pub fn is_picture_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 /// Length a picture gets when first placed on the timeline.
 pub const STILL_DEFAULT_MS: i64 = 5_000;
 
