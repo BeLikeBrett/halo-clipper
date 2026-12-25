@@ -5244,132 +5244,6 @@ fn release_mouse_focus(ctx: &egui::Context) {
     }
 }
 
-#[cfg(test)]
-mod text_layer_tests {
-    use super::*;
-
-    fn project() -> Project {
-        let mut p = Project {
-            source: PathBuf::from("test.mp4"),
-            proxy: None,
-            media: MediaInfo {
-                duration_ms: 6_000,
-                width: 320,
-                height: 180,
-                fps: 30.0,
-                video_codec: "h264".into(),
-                audio_codec: None,
-                audio_stream_count: 0,
-                still: false,
-            },
-            playhead_ms: 0,
-            in_ms: None,
-            out_ms: None,
-            simple: Default::default(),
-            simple_audio_muted: false,
-            assets: Vec::new(),
-            canvas: Default::default(),
-            groups: HashMap::new(),
-            tracks: Vec::new(),
-            clips: Vec::new(),
-            selected_clips: HashSet::new(),
-            texts: Vec::new(),
-            selected_text: None,
-            id_gen: IdGen::default(),
-            mode: EditMode::MultiTrack,
-        };
-        p.ensure_tracks_initialized();
-        p
-    }
-
-    #[test]
-    fn new_text_starts_at_the_playhead_selected_and_inherits_the_last_look() {
-        let mut p = project();
-        p.selected_clips.insert(p.clips[0].id);
-        p.playhead_ms = 1_500;
-        let first = p.add_text(None);
-        assert_eq!(p.selected_text, Some(first));
-        assert!(
-            p.selected_clips.is_empty(),
-            "text and clip selection are exclusive"
-        );
-        let t = p.text(first).unwrap();
-        assert_eq!(
-            (t.start_ms, t.end_ms),
-            (1_500, 6_000),
-            "runs to the end of the 6 s clip"
-        );
-
-        let moved = p.text_mut(first).unwrap();
-        moved.x = 0.2;
-        moved.style.font = crate::text::TextFont::Bangers;
-        let second = p.add_text(None);
-        assert_ne!(first, second);
-        let t = p.text(second).unwrap();
-        assert_eq!(t.x, 0.2);
-        assert_eq!(t.style.font, crate::text::TextFont::Bangers);
-        assert!(t.text.is_empty());
-    }
-
-    #[test]
-    fn split_text_cuts_at_the_playhead_and_selects_the_right_half() {
-        let mut p = project();
-        let id = p.add_text(None);
-        p.text_mut(id).unwrap().text = "Hello".into();
-        p.playhead_ms = 100;
-        assert!(!p.split_text(id), "too close to the start");
-        p.playhead_ms = 1_000;
-        assert!(p.split_text(id));
-        let right = p.selected_text.unwrap();
-        assert_ne!(right, id);
-        assert_eq!(
-            (p.text(id).unwrap().start_ms, p.text(id).unwrap().end_ms),
-            (0, 1_000)
-        );
-        let r = p.text(right).unwrap();
-        assert_eq!(
-            (r.start_ms, r.end_ms, r.text.as_str()),
-            (1_000, 6_000, "Hello")
-        );
-    }
-
-    #[test]
-    fn undo_restores_text_layers_and_selection() {
-        let mut p = project();
-        let before = UndoSnapshot::capture(&p);
-        let id = p.add_text(None);
-        p.text_mut(id).unwrap().text = "Hi".into();
-        let after = UndoSnapshot::capture(&p);
-        before.apply(&mut p);
-        assert!(p.texts.is_empty());
-        assert_eq!(p.selected_text, None);
-        after.apply(&mut p);
-        assert_eq!(p.text(id).unwrap().text, "Hi");
-        assert_eq!(p.selected_text, Some(id));
-    }
-
-    #[test]
-    fn new_text_lasts_ten_seconds_past_the_clips() {
-        let mut p = project();
-        p.playhead_ms = 7_000;
-        let id = p.add_text(None);
-        let t = p.text(id).unwrap();
-        assert_eq!((t.start_ms, t.end_ms), (7_000, 7_000 + NEW_TEXT_MS));
-    }
-
-    #[test]
-    fn text_past_the_last_clip_extends_the_export() {
-        let mut p = project();
-        p.playhead_ms = 5_000;
-        let id = p.add_text(None);
-        assert_eq!(p.content_end_ms(), 8_000);
-        let composition = p.composition(false);
-        assert_eq!(composition.texts.len(), 1);
-        assert_eq!(composition.texts[0].id, id);
-        assert_eq!(composition.duration_ms, 8_000);
-    }
-}
-
 const MEDIA_PANEL: &str = "media_panel";
 const EDIT_PANEL: &str = "edit_panel";
 
@@ -5541,5 +5415,131 @@ impl ClipperApp {
                 self.status = "Couldn't paste: the copied media isn't available.".into();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod text_layer_tests {
+    use super::*;
+
+    fn project() -> Project {
+        let mut p = Project {
+            source: PathBuf::from("test.mp4"),
+            proxy: None,
+            media: MediaInfo {
+                duration_ms: 6_000,
+                width: 320,
+                height: 180,
+                fps: 30.0,
+                video_codec: "h264".into(),
+                audio_codec: None,
+                audio_stream_count: 0,
+                still: false,
+            },
+            playhead_ms: 0,
+            in_ms: None,
+            out_ms: None,
+            simple: Default::default(),
+            simple_audio_muted: false,
+            assets: Vec::new(),
+            canvas: Default::default(),
+            groups: HashMap::new(),
+            tracks: Vec::new(),
+            clips: Vec::new(),
+            selected_clips: HashSet::new(),
+            texts: Vec::new(),
+            selected_text: None,
+            id_gen: IdGen::default(),
+            mode: EditMode::MultiTrack,
+        };
+        p.ensure_tracks_initialized();
+        p
+    }
+
+    #[test]
+    fn new_text_starts_at_the_playhead_selected_and_inherits_the_last_look() {
+        let mut p = project();
+        p.selected_clips.insert(p.clips[0].id);
+        p.playhead_ms = 1_500;
+        let first = p.add_text(None);
+        assert_eq!(p.selected_text, Some(first));
+        assert!(
+            p.selected_clips.is_empty(),
+            "text and clip selection are exclusive"
+        );
+        let t = p.text(first).unwrap();
+        assert_eq!(
+            (t.start_ms, t.end_ms),
+            (1_500, 6_000),
+            "runs to the end of the 6 s clip"
+        );
+
+        let moved = p.text_mut(first).unwrap();
+        moved.x = 0.2;
+        moved.style.font = crate::text::TextFont::Bangers;
+        let second = p.add_text(None);
+        assert_ne!(first, second);
+        let t = p.text(second).unwrap();
+        assert_eq!(t.x, 0.2);
+        assert_eq!(t.style.font, crate::text::TextFont::Bangers);
+        assert!(t.text.is_empty());
+    }
+
+    #[test]
+    fn split_text_cuts_at_the_playhead_and_selects_the_right_half() {
+        let mut p = project();
+        let id = p.add_text(None);
+        p.text_mut(id).unwrap().text = "Hello".into();
+        p.playhead_ms = 100;
+        assert!(!p.split_text(id), "too close to the start");
+        p.playhead_ms = 1_000;
+        assert!(p.split_text(id));
+        let right = p.selected_text.unwrap();
+        assert_ne!(right, id);
+        assert_eq!(
+            (p.text(id).unwrap().start_ms, p.text(id).unwrap().end_ms),
+            (0, 1_000)
+        );
+        let r = p.text(right).unwrap();
+        assert_eq!(
+            (r.start_ms, r.end_ms, r.text.as_str()),
+            (1_000, 6_000, "Hello")
+        );
+    }
+
+    #[test]
+    fn undo_restores_text_layers_and_selection() {
+        let mut p = project();
+        let before = UndoSnapshot::capture(&p);
+        let id = p.add_text(None);
+        p.text_mut(id).unwrap().text = "Hi".into();
+        let after = UndoSnapshot::capture(&p);
+        before.apply(&mut p);
+        assert!(p.texts.is_empty());
+        assert_eq!(p.selected_text, None);
+        after.apply(&mut p);
+        assert_eq!(p.text(id).unwrap().text, "Hi");
+        assert_eq!(p.selected_text, Some(id));
+    }
+
+    #[test]
+    fn new_text_lasts_ten_seconds_past_the_clips() {
+        let mut p = project();
+        p.playhead_ms = 7_000;
+        let id = p.add_text(None);
+        let t = p.text(id).unwrap();
+        assert_eq!((t.start_ms, t.end_ms), (7_000, 7_000 + NEW_TEXT_MS));
+    }
+
+    #[test]
+    fn text_past_the_last_clip_extends_the_export() {
+        let mut p = project();
+        p.playhead_ms = 5_000;
+        let id = p.add_text(None);
+        assert_eq!(p.content_end_ms(), 8_000);
+        let composition = p.composition(false);
+        assert_eq!(composition.texts.len(), 1);
+        assert_eq!(composition.texts[0].id, id);
+        assert_eq!(composition.duration_ms, 8_000);
     }
 }
