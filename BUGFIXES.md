@@ -5,6 +5,26 @@ brett-clipper). Newest at top.
 
 ---
 
+## 2026-12-24 — Advanced: Auto export tab says "Open a video first."
+
+### Symptom
+
+Export in Advanced opened on the Auto tab with "Open a video first." and no
+plan, whatever was on the timeline. The export itself worked.
+
+### Root cause
+
+The Auto plan is computed once, when the window opens. Only Simple Clip's
+Export button did that; Advanced has its own transport and just set
+`export_options_open`.
+
+### Fix
+
+Both buttons call `open_export_options()`, which opens the window and
+computes the plan.
+
+---
+
 ## 2026-12-08 — Windows (RX 5600 XT): export problems and periodic freezes
 
 ### Symptom

@@ -3128,8 +3128,7 @@ impl ClipperApp {
             self.toggle_play();
         }
         if want_export {
-            self.export_options_open = true;
-            self.auto_preview = self.compute_auto_preview();
+            self.open_export_options();
         }
         if let Some(action) = clip_action {
             self.apply_clip_action(action);
@@ -3595,6 +3594,13 @@ impl ClipperApp {
             self.auto_preview = None;
             self.start_export();
         }
+    }
+
+    /// Opens the export window. Both modes' Export buttons go through here,
+    /// so the Auto tab's plan is always worked out for what's being exported.
+    pub(super) fn open_export_options(&mut self) {
+        self.export_options_open = true;
+        self.auto_preview = self.compute_auto_preview();
     }
 
     /// Works out what Auto mode will produce for the current project:

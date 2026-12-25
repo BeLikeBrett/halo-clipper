@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.21
+
+- Fixed: exporting from Advanced always showed "Open a video first." on the
+  Auto tab, even with a video open. It now shows what the export will do,
+  the settings it uses and the expected size, like Simple Clip does.
+
 ## 0.10.20
 
 - **Copy and paste on the timeline.** Select any clip — video, picture or

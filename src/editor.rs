@@ -1369,7 +1369,7 @@ impl ClipperApp {
             ui.ctx().request_repaint();
         }
         if export {
-            self.export_options_open = true;
+            self.open_export_options();
         }
     }
 
